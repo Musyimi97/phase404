@@ -22,10 +22,9 @@ liq_lb = input.int(30, "Lookback (bars)", group=grp_liq, minval=5, maxval=200)
 
 grp_mss = "MSS"
 mss_len = input.int(5, "Swing length", group=grp_mss, minval=2, maxval=20)
+mss_grab_max = input.int(120, "Max bars: liquidity grab → MSS", group=grp_mss, minval=5, maxval=500)
 
 grp_flt = "Filters (match v2 indicator)"
-req_sweep = input.bool(true, "Require SSL/BSL sweep", group=grp_flt)
-req_ote   = input.bool(true, "Require inside OTE (0.618–0.786)", group=grp_flt)
 req_kz    = input.bool(false, "Require London or NY session", group=grp_flt,
      tooltip="Playbook is discretionary on time; default off so entries are not session-gated.")
 
@@ -61,6 +60,13 @@ if not na(_pl)
 bsl_swept = not na(bslPrice) and high > bslPrice and close < bslPrice
 ssl_swept = not na(sslPrice) and low < sslPrice and close > sslPrice
 
+var int last_bsl_grab_bi = na
+var int last_ssl_grab_bi = na
+if bsl_swept
+    last_bsl_grab_bi := bar_index
+if ssl_swept
+    last_ssl_grab_bi := bar_index
+
 var float mss_high_ref = na
 var float mss_low_ref  = na
 _mph = ph(mss_len)
@@ -70,20 +76,24 @@ if not na(_mph)
 if not na(_mpl)
     mss_low_ref := _mpl
 
-bull_mss = not na(mss_high_ref) and close > mss_high_ref and close[1] <= mss_high_ref
-bear_mss = not na(mss_low_ref) and close < mss_low_ref and close[1] >= mss_low_ref
+bull_mss_struct = not na(mss_high_ref) and close > mss_high_ref and close[1] <= mss_high_ref
+bear_mss_struct = not na(mss_low_ref) and close < mss_low_ref and close[1] >= mss_low_ref
+bars_since_ssl_grab = not na(last_ssl_grab_bi) ? bar_index - last_ssl_grab_bi : 100000000
+bars_since_bsl_grab = not na(last_bsl_grab_bi) ? bar_index - last_bsl_grab_bi : 100000000
+bull_mss_valid = bull_mss_struct and not na(last_ssl_grab_bi) and last_ssl_grab_bi < bar_index and bars_since_ssl_grab <= mss_grab_max
+bear_mss_valid = bear_mss_struct and not na(last_bsl_grab_bi) and last_bsl_grab_bi < bar_index and bars_since_bsl_grab <= mss_grab_max
 
 var float ote_top_active = na
 var float ote_bot_active = na
 var bool  ote_is_bull    = false
 
-if bull_mss and not na(sslPrice)
+if bull_mss_valid and not na(sslPrice)
     r = close - sslPrice
     ote_top_active := close - r * 0.618
     ote_bot_active := close - r * 0.786
     ote_is_bull := true
 
-if bear_mss and not na(bslPrice)
+if bear_mss_valid and not na(bslPrice)
     r = bslPrice - close
     ote_top_active := close + r * 0.786
     ote_bot_active := close + r * 0.618
@@ -99,8 +109,8 @@ in_ote_bear = not na(ote_top_active) and not ote_is_bull and high >= ote_bot_act
 
 kz_ok = not req_kz or in_kz
 
-long_signal  = show_sig and isBull and kz_ok and htf_long_ok and (not req_sweep or ssl_swept) and bull_mss and (not req_ote or in_ote_bull)
-short_signal = show_sig and isBear and kz_ok and htf_short_ok and (not req_sweep or bsl_swept) and bear_mss and (not req_ote or in_ote_bear)
+long_signal  = show_sig and in_ote_bull and isBull and kz_ok and htf_long_ok
+short_signal = show_sig and in_ote_bear and isBear and kz_ok and htf_short_ok
 
 if long_signal
     strategy.entry("LONG", strategy.long)

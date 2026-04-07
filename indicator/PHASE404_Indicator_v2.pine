@@ -4,9 +4,9 @@ indicator("PHASE 404 v2", shorttitle="P404", overlay=true, max_lines_count=500, 
 // ============================================================
 //  PHASE 404 — Smart Money Indicator v2
 //  Clean, noise-free. Inspired by PHASE 404 strategy.
-//  Shows: BSL/SSL levels, MSS line, OTE Fib zone,
+//  Shows: BSL/SSL levels, MSS (only after a liquidity grab), OTE 0.618–0.786,
 //         OB, FVG, IFVG, Breaker boxes, Kill Zones,
-//         and ONE clean entry signal label.
+//         and entry triangles when price closes inside OTE during a kill zone.
 // ============================================================
 
 // ─────────────────────────────────────────────
@@ -24,6 +24,8 @@ ssl_col     = input.color(#FF1744, "SSL Color",              group=grp_liq)
 grp_mss     = "🔄 MSS"
 show_mss    = input.bool(true,  "Show MSS Line + Label",      group=grp_mss)
 mss_len     = input.int(5,      "Swing Length",               group=grp_mss, minval=2, maxval=20)
+mss_grab_max = input.int(120,   "Max bars: liquidity grab → MSS", group=grp_mss, minval=5, maxval=500,
+     tooltip="Bull MSS only counts after SSL was swept; bear MSS only after BSL was swept, within this window.")
 mss_bull    = input.color(#00BCD4, "Bullish MSS",            group=grp_mss)
 mss_bear    = input.color(#FF5722, "Bearish MSS",            group=grp_mss)
 
@@ -162,10 +164,17 @@ if show_liq and not na(sslPrice) and barstate.islast
 bsl_swept = not na(bslPrice) and high > bslPrice and close < bslPrice
 ssl_swept = not na(sslPrice) and low  < sslPrice and close > sslPrice
 
+var int last_bsl_grab_bi = na
+var int last_ssl_grab_bi = na
+if bsl_swept
+    last_bsl_grab_bi := bar_index
+if ssl_swept
+    last_ssl_grab_bi := bar_index
+
 // ============================================================
 // SECTION 2 — MSS
 // One clean horizontal line at the break level + small label.
-// No repeated labels on every bar.
+// Valid MSS: structural break only after the matching liquidity side was grabbed (playbook order).
 // ============================================================
 var float mss_high_ref = na
 var float mss_low_ref  = na
@@ -178,21 +187,29 @@ if not na(_mph)
 if not na(_mpl)
     mss_low_ref := _mpl
 
-bull_mss = show_mss and not na(mss_high_ref) and
-           close > mss_high_ref and close[1] <= mss_high_ref
+bull_mss_struct = show_mss and not na(mss_high_ref) and
+     close > mss_high_ref and close[1] <= mss_high_ref
 
-bear_mss = show_mss and not na(mss_low_ref) and
-           close < mss_low_ref  and close[1] >= mss_low_ref
+bear_mss_struct = show_mss and not na(mss_low_ref) and
+     close < mss_low_ref  and close[1] >= mss_low_ref
+
+bars_since_ssl_grab = not na(last_ssl_grab_bi) ? bar_index - last_ssl_grab_bi : 100000000
+bars_since_bsl_grab = not na(last_bsl_grab_bi) ? bar_index - last_bsl_grab_bi : 100000000
+
+bull_mss_valid = bull_mss_struct and not na(last_ssl_grab_bi) and last_ssl_grab_bi < bar_index and
+     bars_since_ssl_grab <= mss_grab_max
+bear_mss_valid = bear_mss_struct and not na(last_bsl_grab_bi) and last_bsl_grab_bi < bar_index and
+     bars_since_bsl_grab <= mss_grab_max
 
 // Draw MSS: one line + one label per event (not on every bar)
-if bull_mss
+if bull_mss_valid
     line.new(bar_index - mss_len, mss_high_ref, bar_index + 5, mss_high_ref,
          color=mss_bull, width=2, style=line.style_solid)
     label.new(bar_index, high[1], "MSS ▲",
          style=label.style_label_down, size=size.small,
          color=color.new(mss_bull, 25), textcolor=color.white)
 
-if bear_mss
+if bear_mss_valid
     line.new(bar_index - mss_len, mss_low_ref, bar_index + 5, mss_low_ref,
          color=mss_bear, width=2, style=line.style_solid)
     label.new(bar_index, low[1], "MSS ▼",
@@ -213,8 +230,8 @@ var label lbl_786    = na
 var label lbl_618    = na
 var label lbl_eq     = na
 
-// Bullish OTE: drawn after bull MSS, from SSL sweep low to MSS break
-if bull_mss and not na(sslPrice)
+// Bullish OTE: drawn after valid bull MSS (grab → then break), from SSL to MSS
+if bull_mss_valid and not na(sslPrice)
     r        = close - sslPrice
     lvl_618  = close - r * 0.618
     lvl_786  = close - r * 0.786
@@ -262,8 +279,8 @@ if bull_mss and not na(sslPrice)
              style=label.style_label_right, color=color.new(#00E676, 50),
              textcolor=color.white, size=size.small)
 
-// Bearish OTE: drawn after bear MSS, from BSL sweep high to MSS break
-if bear_mss and not na(bslPrice)
+// Bearish OTE: drawn after valid bear MSS (grab → then break), from BSL to MSS
+if bear_mss_valid and not na(bslPrice)
     r        = bslPrice - close
     lvl_618  = close + r * 0.618
     lvl_786  = close + r * 0.786
@@ -316,13 +333,13 @@ var float ote_top_active = na
 var float ote_bot_active = na
 var bool  ote_is_bull    = false
 
-if bull_mss and not na(sslPrice)
+if bull_mss_valid and not na(sslPrice)
     r = close - sslPrice
     ote_top_active := close - r * 0.618
     ote_bot_active := close - r * 0.786
     ote_is_bull    := true
 
-if bear_mss and not na(bslPrice)
+if bear_mss_valid and not na(bslPrice)
     r = bslPrice - close
     ote_top_active := close + r * 0.786
     ote_bot_active := close + r * 0.618
@@ -480,8 +497,9 @@ if in_ny and not in_ny[1]
 
 // ============================================================
 // SECTION 9 — ENTRY SIGNAL
-// ONE clean triangle + label. Only when all conditions align.
-// No stacked labels, no repeated signals.
+// Entry point = inside the active OTE box (between 0.618 and 0.786 vs the MSS leg), on a confirming
+// bullish/bearish close, during a kill zone. OTE only exists after a valid MSS (grab → then MSS).
+// Triangles mark that bar — not the MSS label bar (retracement entry).
 // ============================================================
 in_kz = in_london or in_ny
 
@@ -492,12 +510,8 @@ in_ote_bull = not na(ote_top_active) and ote_is_bull  and
 in_ote_bear = not na(ote_top_active) and not ote_is_bull and
               high >= ote_bot_active and close <= ote_top_active
 
-// Entry conditions — candle close confirms direction inside OTE
-long_signal  = show_sig and ssl_swept and bull_mss and
-               in_ote_bull and isBull and in_kz
-
-short_signal = show_sig and bsl_swept and bear_mss and
-               in_ote_bear and isBear and in_kz
+long_signal  = show_sig and in_ote_bull and isBull and in_kz
+short_signal = show_sig and in_ote_bear and isBear and in_kz
 
 // Triangle plotshape — clean, no text clutter
 plotshape(long_signal,  "LONG",  shape.triangleup,   location.belowbar,
@@ -519,9 +533,9 @@ if short_signal
 // ============================================================
 // SECTION 10 — ALERTS
 // ============================================================
-alertcondition(bull_mss,     "P404: Bullish MSS",   "Bullish MSS confirmed")
-alertcondition(bear_mss,     "P404: Bearish MSS",   "Bearish MSS confirmed")
-alertcondition(long_signal,  "P404: LONG  🟢",      "LONG — OTE + MSS + SSL + Kill Zone")
-alertcondition(short_signal, "P404: SHORT 🔴",      "SHORT — OTE + MSS + BSL + Kill Zone")
+alertcondition(bull_mss_valid, "P404: Bullish MSS (after SSL grab)", "Valid bull MSS — SSL grabbed first")
+alertcondition(bear_mss_valid, "P404: Bearish MSS (after BSL grab)", "Valid bear MSS — BSL grabbed first")
+alertcondition(long_signal,  "P404: LONG  🟢",      "LONG — close in OTE zone during KZ")
+alertcondition(short_signal, "P404: SHORT 🔴",      "SHORT — close in OTE zone during KZ")
 alertcondition(bull_fvg_raw, "P404: Bullish FVG",   "Bullish FVG formed")
 alertcondition(bear_fvg_raw, "P404: Bearish FVG",   "Bearish FVG formed")
