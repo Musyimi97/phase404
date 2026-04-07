@@ -1,6 +1,7 @@
 //@version=5
-// Smoke-test strategy: mirrors PHASE404_Indicator_v2 entry signals (Section 9) only.
-// SYNC: keep inputs and logic aligned with the indicator’s liquidity → MSS → OTE → KZ → signal chain.
+// Minimal smoke strategy aligned with PHASE404 playbook:
+// HTF bias (optional) → liquidity range → sweep → MSS → OTE 0.618–0.786 → confirm with candle.
+// Exits on opposite signal only (no ATR/EMA/ADX layers).
 strategy("P404 Smoke", shorttitle="P404⚙", overlay=true,
      initial_capital=100000,
      default_qty_type=strategy.percent_of_equity,
@@ -10,27 +11,43 @@ strategy("P404 Smoke", shorttitle="P404⚙", overlay=true,
      pyramiding=0,
      process_orders_on_close=true)
 
-grp_liq = "💧 Liquidity"
+grp_htf = "HTF bias (optional)"
+use_htf = input.bool(false, "Filter by higher timeframe trend", group=grp_htf,
+     tooltip="Rough 4H bias: price vs EMA. Chart can be 15m; playbook uses 4H/1D for direction.")
+htf_tf  = input.timeframe("240", "Higher timeframe", group=grp_htf)
+htf_ema = input.int(20, "HTF EMA length", group=grp_htf, minval=2)
+
+grp_liq = "Liquidity"
 liq_lb = input.int(30, "Lookback (bars)", group=grp_liq, minval=5, maxval=200)
 
-grp_mss = "🔄 MSS"
-show_mss = input.bool(true, "Use MSS in signal", group=grp_mss)
-mss_len  = input.int(5, "Swing Length", group=grp_mss, minval=2, maxval=20)
+grp_mss = "MSS"
+mss_len = input.int(5, "Swing length", group=grp_mss, minval=2, maxval=20)
 
-grp_kz = "⏰ Kill Zones"
-show_kz   = input.bool(true, "Require kill zone", group=grp_kz)
-kz_london = input.bool(true, "London (02–05 NY)", group=grp_kz)
-kz_ny     = input.bool(true, "NY Open (07–10 NY)", group=grp_kz)
+grp_flt = "Filters (match v2 indicator)"
+req_sweep = input.bool(true, "Require SSL/BSL sweep", group=grp_flt)
+req_ote   = input.bool(true, "Require inside OTE (0.618–0.786)", group=grp_flt)
+req_kz    = input.bool(false, "Require London or NY session", group=grp_flt,
+     tooltip="Playbook is discretionary on time; default off so entries are not session-gated.")
+
+grp_kz = "Kill zones (if required)"
+kz_london = input.bool(true, "London 02–05 NY", group=grp_kz)
+kz_ny     = input.bool(true, "NY 07–10 NY", group=grp_kz)
 kz_tz     = input.string("America/New_York", "Timezone", group=grp_kz)
 
-grp_sig = "🚦 Entry"
-show_sig = input.bool(true, "Trade signals", group=grp_sig)
+grp_run = "Run"
+show_sig = input.bool(true, "Enable entries", group=grp_run)
 
 ph(len) => ta.pivothigh(high, len, len)
 pl(len) => ta.pivotlow(low, len, len)
 
 isBull = close > open
 isBear = close < open
+
+// HTF bias (non-repainting request)
+htf_ema_v = request.security(syminfo.tickerid, htf_tf, ta.ema(close, htf_ema), barmerge.gaps_off, barmerge.lookahead_off)
+htf_c = request.security(syminfo.tickerid, htf_tf, close, barmerge.gaps_off, barmerge.lookahead_off)
+htf_long_ok = not use_htf or htf_c > htf_ema_v
+htf_short_ok = not use_htf or htf_c < htf_ema_v
 
 var float bslPrice = na
 var float sslPrice = na
@@ -53,8 +70,8 @@ if not na(_mph)
 if not na(_mpl)
     mss_low_ref := _mpl
 
-bull_mss = show_mss and not na(mss_high_ref) and close > mss_high_ref and close[1] <= mss_high_ref
-bear_mss = show_mss and not na(mss_low_ref) and close < mss_low_ref and close[1] >= mss_low_ref
+bull_mss = not na(mss_high_ref) and close > mss_high_ref and close[1] <= mss_high_ref
+bear_mss = not na(mss_low_ref) and close < mss_low_ref and close[1] >= mss_low_ref
 
 var float ote_top_active = na
 var float ote_bot_active = na
@@ -73,15 +90,17 @@ if bear_mss and not na(bslPrice)
     ote_is_bull := false
 
 kz_hr = hour(time, kz_tz)
-in_london = show_kz and kz_london and kz_hr >= 2 and kz_hr < 5
-in_ny     = show_kz and kz_ny and kz_hr >= 7 and kz_hr < 10
+in_london = kz_london and kz_hr >= 2 and kz_hr < 5
+in_ny     = kz_ny and kz_hr >= 7 and kz_hr < 10
 in_kz     = in_london or in_ny
 
 in_ote_bull = not na(ote_top_active) and ote_is_bull and low <= ote_top_active and close >= ote_bot_active
 in_ote_bear = not na(ote_top_active) and not ote_is_bull and high >= ote_bot_active and close <= ote_top_active
 
-long_signal  = show_sig and ssl_swept and bull_mss and in_ote_bull and isBull and in_kz
-short_signal = show_sig and bsl_swept and bear_mss and in_ote_bear and isBear and in_kz
+kz_ok = not req_kz or in_kz
+
+long_signal  = show_sig and isBull and kz_ok and htf_long_ok and (not req_sweep or ssl_swept) and bull_mss and (not req_ote or in_ote_bull)
+short_signal = show_sig and isBear and kz_ok and htf_short_ok and (not req_sweep or bsl_swept) and bear_mss and (not req_ote or in_ote_bear)
 
 if long_signal
     strategy.entry("LONG", strategy.long)
@@ -89,5 +108,5 @@ if long_signal
 if short_signal
     strategy.entry("SHORT", strategy.short)
 
-plotshape(long_signal, "LONG", shape.triangleup, location.belowbar, size=size.tiny, color=color.new(#00E676, 30))
-plotshape(short_signal, "SHORT", shape.triangledown, location.abovebar, size=size.tiny, color=color.new(#FF1744, 30))
+plotshape(long_signal, "LONG", shape.triangleup, location.belowbar, size=size.tiny, color=color.new(#00E676, 35))
+plotshape(short_signal, "SHORT", shape.triangledown, location.abovebar, size=size.tiny, color=color.new(#FF1744, 35))
