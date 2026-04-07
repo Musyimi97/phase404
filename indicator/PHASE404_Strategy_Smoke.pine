@@ -1,0 +1,93 @@
+//@version=5
+// Smoke-test strategy: mirrors PHASE404_Indicator_v2 entry signals (Section 9) only.
+// SYNC: keep inputs and logic aligned with the indicator’s liquidity → MSS → OTE → KZ → signal chain.
+strategy("P404 Smoke", shorttitle="P404⚙", overlay=true,
+     initial_capital=100000,
+     default_qty_type=strategy.percent_of_equity,
+     default_qty_value=10,
+     commission_type=strategy.commission.percent,
+     commission_value=0.05,
+     pyramiding=0,
+     process_orders_on_close=true)
+
+grp_liq = "💧 Liquidity"
+liq_lb = input.int(30, "Lookback (bars)", group=grp_liq, minval=5, maxval=200)
+
+grp_mss = "🔄 MSS"
+show_mss = input.bool(true, "Use MSS in signal", group=grp_mss)
+mss_len  = input.int(5, "Swing Length", group=grp_mss, minval=2, maxval=20)
+
+grp_kz = "⏰ Kill Zones"
+show_kz   = input.bool(true, "Require kill zone", group=grp_kz)
+kz_london = input.bool(true, "London (02–05 NY)", group=grp_kz)
+kz_ny     = input.bool(true, "NY Open (07–10 NY)", group=grp_kz)
+kz_tz     = input.string("America/New_York", "Timezone", group=grp_kz)
+
+grp_sig = "🚦 Entry"
+show_sig = input.bool(true, "Trade signals", group=grp_sig)
+
+ph(len) => ta.pivothigh(high, len, len)
+pl(len) => ta.pivotlow(low, len, len)
+
+isBull = close > open
+isBear = close < open
+
+var float bslPrice = na
+var float sslPrice = na
+_ph = ph(liq_lb / 3)
+_pl = pl(liq_lb / 3)
+if not na(_ph)
+    bslPrice := _ph
+if not na(_pl)
+    sslPrice := _pl
+
+bsl_swept = not na(bslPrice) and high > bslPrice and close < bslPrice
+ssl_swept = not na(sslPrice) and low < sslPrice and close > sslPrice
+
+var float mss_high_ref = na
+var float mss_low_ref  = na
+_mph = ph(mss_len)
+_mpl = pl(mss_len)
+if not na(_mph)
+    mss_high_ref := _mph
+if not na(_mpl)
+    mss_low_ref := _mpl
+
+bull_mss = show_mss and not na(mss_high_ref) and close > mss_high_ref and close[1] <= mss_high_ref
+bear_mss = show_mss and not na(mss_low_ref) and close < mss_low_ref and close[1] >= mss_low_ref
+
+var float ote_top_active = na
+var float ote_bot_active = na
+var bool  ote_is_bull    = false
+
+if bull_mss and not na(sslPrice)
+    r = close - sslPrice
+    ote_top_active := close - r * 0.618
+    ote_bot_active := close - r * 0.786
+    ote_is_bull := true
+
+if bear_mss and not na(bslPrice)
+    r = bslPrice - close
+    ote_top_active := close + r * 0.786
+    ote_bot_active := close + r * 0.618
+    ote_is_bull := false
+
+kz_hr = hour(time, kz_tz)
+in_london = show_kz and kz_london and kz_hr >= 2 and kz_hr < 5
+in_ny     = show_kz and kz_ny and kz_hr >= 7 and kz_hr < 10
+in_kz     = in_london or in_ny
+
+in_ote_bull = not na(ote_top_active) and ote_is_bull and low <= ote_top_active and close >= ote_bot_active
+in_ote_bear = not na(ote_top_active) and not ote_is_bull and high >= ote_bot_active and close <= ote_top_active
+
+long_signal  = show_sig and ssl_swept and bull_mss and in_ote_bull and isBull and in_kz
+short_signal = show_sig and bsl_swept and bear_mss and in_ote_bear and isBear and in_kz
+
+if long_signal
+    strategy.entry("LONG", strategy.long)
+
+if short_signal
+    strategy.entry("SHORT", strategy.short)
+
+plotshape(long_signal, "LONG", shape.triangleup, location.belowbar, size=size.tiny, color=color.new(#00E676, 30))
+plotshape(short_signal, "SHORT", shape.triangledown, location.abovebar, size=size.tiny, color=color.new(#FF1744, 30))
