@@ -27,6 +27,7 @@ mss_grab_max = input.int(120, "Max bars: liquidity grab → MSS", group=grp_mss,
 grp_flt = "Filters (match v2 indicator)"
 req_kz    = input.bool(false, "Require London or NY session", group=grp_flt,
      tooltip="Playbook is discretionary on time; default off so entries are not session-gated.")
+ote_slack_ticks = input.int(2, "OTE band slack (ticks)", group=grp_flt, minval=0, maxval=50)
 
 grp_kz = "Kill zones (if required)"
 kz_london = input.bool(true, "London 02–05 NY", group=grp_kz)
@@ -86,26 +87,33 @@ bear_mss_valid = bear_mss_struct and not na(last_bsl_grab_bi) and last_bsl_grab_
 var float ote_top_active = na
 var float ote_bot_active = na
 var bool  ote_is_bull    = false
+var bool  ote_bull_pending = false
+var bool  ote_bear_pending = false
 
-if bull_mss_valid and not na(sslPrice)
+if bull_mss_valid and not na(sslPrice) and not ote_bull_pending[1]
     r = close - sslPrice
     ote_top_active := close - r * 0.618
     ote_bot_active := close - r * 0.786
     ote_is_bull := true
+    ote_bull_pending := true
+    ote_bear_pending := false
 
-if bear_mss_valid and not na(bslPrice)
+if bear_mss_valid and not na(bslPrice) and not ote_bear_pending[1]
     r = bslPrice - close
     ote_top_active := close + r * 0.786
     ote_bot_active := close + r * 0.618
     ote_is_bull := false
+    ote_bear_pending := true
+    ote_bull_pending := false
 
 kz_hr = hour(time, kz_tz)
 in_london = kz_london and kz_hr >= 2 and kz_hr < 5
 in_ny     = kz_ny and kz_hr >= 7 and kz_hr < 10
 in_kz     = in_london or in_ny
 
-in_ote_bull = not na(ote_top_active) and ote_is_bull and low <= ote_top_active and close >= ote_bot_active
-in_ote_bear = not na(ote_top_active) and not ote_is_bull and high >= ote_bot_active and close <= ote_top_active
+ote_slack = ote_slack_ticks * syminfo.mintick
+in_ote_bull = not na(ote_top_active) and ote_is_bull and low <= ote_top_active + ote_slack and high >= ote_bot_active - ote_slack
+in_ote_bear = not na(ote_top_active) and not ote_is_bull and high >= ote_bot_active - ote_slack and low <= ote_top_active + ote_slack
 
 kz_ok = not req_kz or in_kz
 
@@ -113,9 +121,11 @@ long_signal  = show_sig and in_ote_bull and isBull and kz_ok and htf_long_ok
 short_signal = show_sig and in_ote_bear and isBear and kz_ok and htf_short_ok
 
 if long_signal
+    ote_bull_pending := false
     strategy.entry("LONG", strategy.long)
 
 if short_signal
+    ote_bear_pending := false
     strategy.entry("SHORT", strategy.short)
 
 plotshape(long_signal, "LONG", shape.triangleup, location.belowbar, size=size.tiny, color=color.new(#00E676, 35))

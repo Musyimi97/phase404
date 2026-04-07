@@ -97,6 +97,10 @@ kz_tz       = input.string("America/New_York", "Timezone",   group=grp_kz)
 // ─────────────────────────────────────────────
 grp_sig     = "🚦 Entry Signal"
 show_sig    = input.bool(true, "Show Entry Signal",          group=grp_sig)
+entry_require_kz = input.bool(false, "Require kill zone for entry", group=grp_sig,
+     tooltip="On: only London/NY. Off (default): OTE pullback can signal any session — avoids missing good entries outside KZ.")
+ote_slack_ticks = input.int(2, "OTE band slack (ticks)", group=grp_sig, minval=0, maxval=50,
+     tooltip="Widens the OTE band slightly for overlap tests (price vs mintick).")
 sig_bull    = input.color(#00E676, "Long Signal Color",      group=grp_sig)
 sig_bear    = input.color(#FF1744, "Short Signal Color",     group=grp_sig)
 
@@ -220,6 +224,7 @@ if bear_mss_valid
 // SECTION 3 — OTE ZONE
 // Clean box from 0.618 to 0.786 with dotted fib lines inside.
 // Matches image 2 and image 3 aesthetic.
+// Pending uses [1]: first MSS bar after grab updates OTE; a 2nd MSS during pullback does not overwrite the band.
 // ============================================================
 var box   ote_box    = na
 var line  ote_eq     = na
@@ -229,9 +234,31 @@ var label ote_lbl    = na
 var label lbl_786    = na
 var label lbl_618    = na
 var label lbl_eq     = na
+var bool  ote_bull_pending = false
+var bool  ote_bear_pending = false
+var float ote_top_active = na
+var float ote_bot_active = na
+var bool  ote_is_bull    = false
+
+// Active OTE levels for entry (same bar as first MSS only — not on a 2nd MSS while pullback pending)
+if bull_mss_valid and not na(sslPrice) and not ote_bull_pending[1]
+    r = close - sslPrice
+    ote_top_active := close - r * 0.618
+    ote_bot_active := close - r * 0.786
+    ote_is_bull := true
+    ote_bull_pending := true
+    ote_bear_pending := false
+
+if bear_mss_valid and not na(bslPrice) and not ote_bear_pending[1]
+    r = bslPrice - close
+    ote_top_active := close + r * 0.786
+    ote_bot_active := close + r * 0.618
+    ote_is_bull := false
+    ote_bear_pending := true
+    ote_bull_pending := false
 
 // Bullish OTE: drawn after valid bull MSS (grab → then break), from SSL to MSS
-if bull_mss_valid and not na(sslPrice)
+if bull_mss_valid and not na(sslPrice) and not ote_bull_pending[1]
     r        = close - sslPrice
     lvl_618  = close - r * 0.618
     lvl_786  = close - r * 0.786
@@ -280,7 +307,7 @@ if bull_mss_valid and not na(sslPrice)
              textcolor=color.white, size=size.small)
 
 // Bearish OTE: drawn after valid bear MSS (grab → then break), from BSL to MSS
-if bear_mss_valid and not na(bslPrice)
+if bear_mss_valid and not na(bslPrice) and not ote_bear_pending[1]
     r        = bslPrice - close
     lvl_618  = close + r * 0.618
     lvl_786  = close + r * 0.786
@@ -327,23 +354,6 @@ if bear_mss_valid and not na(bslPrice)
         ote_lbl := label.new(bar_index + 2, lvl_618, "OTE",
              style=label.style_label_right, color=color.new(#FF1744, 50),
              textcolor=color.white, size=size.small)
-
-// ── Track active OTE zone boundaries for entry detection ────────
-var float ote_top_active = na
-var float ote_bot_active = na
-var bool  ote_is_bull    = false
-
-if bull_mss_valid and not na(sslPrice)
-    r = close - sslPrice
-    ote_top_active := close - r * 0.618
-    ote_bot_active := close - r * 0.786
-    ote_is_bull    := true
-
-if bear_mss_valid and not na(bslPrice)
-    r = bslPrice - close
-    ote_top_active := close + r * 0.786
-    ote_bot_active := close + r * 0.618
-    ote_is_bull    := false
 
 // ============================================================
 // SECTION 4 — ORDER BLOCKS
@@ -497,21 +507,20 @@ if in_ny and not in_ny[1]
 
 // ============================================================
 // SECTION 9 — ENTRY SIGNAL
-// Entry point = inside the active OTE box (between 0.618 and 0.786 vs the MSS leg), on a confirming
-// bullish/bearish close, during a kill zone. OTE only exists after a valid MSS (grab → then MSS).
-// Triangles mark that bar — not the MSS label bar (retracement entry).
+// Entry = bar overlaps OTE 0.618–0.786 band + confirming candle. Optional KZ filter.
+// Overlap (not "close must stay inside") catches wick entries that close slightly past 0.786.
 // ============================================================
 in_kz = in_london or in_ny
+kz_ok_for_entry = not entry_require_kz or in_kz
 
-// Determine if price is currently inside the active OTE zone
-in_ote_bull = not na(ote_top_active) and ote_is_bull  and
-              low  <= ote_top_active and close >= ote_bot_active
+ote_slack = ote_slack_ticks * syminfo.mintick
+// Bar overlaps OTE band (any touch counts); slack widens the band slightly vs mintick
+in_ote_bull = not na(ote_top_active) and ote_is_bull and low <= ote_top_active + ote_slack and high >= ote_bot_active - ote_slack
 
-in_ote_bear = not na(ote_top_active) and not ote_is_bull and
-              high >= ote_bot_active and close <= ote_top_active
+in_ote_bear = not na(ote_top_active) and not ote_is_bull and high >= ote_bot_active - ote_slack and low <= ote_top_active + ote_slack
 
-long_signal  = show_sig and in_ote_bull and isBull and in_kz
-short_signal = show_sig and in_ote_bear and isBear and in_kz
+long_signal  = show_sig and in_ote_bull and isBull and kz_ok_for_entry
+short_signal = show_sig and in_ote_bear and isBear and kz_ok_for_entry
 
 // Triangle plotshape — clean, no text clutter
 plotshape(long_signal,  "LONG",  shape.triangleup,   location.belowbar,
@@ -519,13 +528,15 @@ plotshape(long_signal,  "LONG",  shape.triangleup,   location.belowbar,
 plotshape(short_signal, "SHORT", shape.triangledown,  location.abovebar,
      color=sig_bear, size=size.small)
 
-// Single label per signal
+// Single label per signal; clear OTE lock so the next MSS can arm a fresh zone
 if long_signal
+    ote_bull_pending := false
     label.new(bar_index, low, "LONG",
          style=label.style_label_up,
          color=color.new(sig_bull, 15), textcolor=color.white, size=size.small)
 
 if short_signal
+    ote_bear_pending := false
     label.new(bar_index, high, "SHORT",
          style=label.style_label_down,
          color=color.new(sig_bear, 15), textcolor=color.white, size=size.small)
@@ -535,7 +546,7 @@ if short_signal
 // ============================================================
 alertcondition(bull_mss_valid, "P404: Bullish MSS (after SSL grab)", "Valid bull MSS — SSL grabbed first")
 alertcondition(bear_mss_valid, "P404: Bearish MSS (after BSL grab)", "Valid bear MSS — BSL grabbed first")
-alertcondition(long_signal,  "P404: LONG  🟢",      "LONG — close in OTE zone during KZ")
-alertcondition(short_signal, "P404: SHORT 🔴",      "SHORT — close in OTE zone during KZ")
+alertcondition(long_signal,  "P404: LONG  🟢",      "LONG — OTE overlap + bull close (optional KZ)")
+alertcondition(short_signal, "P404: SHORT 🔴",      "SHORT — OTE overlap + bear close (optional KZ)")
 alertcondition(bull_fvg_raw, "P404: Bullish FVG",   "Bullish FVG formed")
 alertcondition(bear_fvg_raw, "P404: Bearish FVG",   "Bearish FVG formed")
