@@ -174,11 +174,13 @@ SHORT Signal ▼        Bright Red       Full confluence short signal
 
 1. Open [TradingView](https://tradingview.com) and open any chart
 2. Click **Pine Script Editor** at the bottom of the screen
-3. Delete any existing code in the editor
-4. Copy the entire contents of `indicator/PHASE404_Indicator.pine`
-5. Paste into the editor
-6. Click **Add to chart**
+3. Delete **all** existing code in the editor, including the `//@version=6` line — the editor must be empty
+4. Open the [raw indicator source](https://raw.githubusercontent.com/Musyimi97/phase404/main/indicator/PHASE404_Indicator.pine) and copy the entire page (the code itself, not the filename)
+5. Paste into the editor — line 1 should read `//@version=5`
+6. Click **Save**, then **Add to chart**
 7. Configure settings via the indicator's settings panel (⚙️ icon)
+
+> **`"pine" is not a valid statement` (CE10197)?** The filename `PHASE404_Indicator.pine` was typed into the editor instead of the file's contents. Clear the editor and paste the code from the raw link above.
 
 ### Recommended Chart Setup
 
