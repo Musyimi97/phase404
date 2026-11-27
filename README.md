@@ -8,8 +8,8 @@ TradingView Indicator + MT5 Expert Advisor + Backtesting Config
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Pine Script v5](https://img.shields.io/badge/Pine%20Script-v5-brightgreen)](indicator/)
 [![MQL5](https://img.shields.io/badge/MQL5-MT5-blue)](ea/)
-[![Stars](https://img.shields.io/github/stars/YOUR_USERNAME/phase404?style=social)](https://github.com/YOUR_USERNAME/phase404/stargazers)
-[![Forks](https://img.shields.io/github/forks/YOUR_USERNAME/phase404?style=social)](https://github.com/YOUR_USERNAME/phase404/network/members)
+[![Stars](https://img.shields.io/github/stars/Musyimi97/phase404?style=social)](https://github.com/Musyimi97/phase404/stargazers)
+[![Forks](https://img.shields.io/github/forks/Musyimi97/phase404?style=social)](https://github.com/Musyimi97/phase404/network/members)
 
 > Built on the PHASE 404 strategy by [@PHASE4o4](https://instagram.com/PHASE4o4) — Wyckoff AMD, Liquidity, MSS, OTE, and Smart Money Divergence, coded into a fully mechanical system.
 
