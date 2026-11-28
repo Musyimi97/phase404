@@ -5,8 +5,8 @@ indicator("PHASE 404 v2", shorttitle="P404", overlay=true, max_lines_count=500, 
 //  PHASE 404 — Smart Money Indicator v2
 //  Clean, noise-free. Inspired by PHASE 404 strategy.
 //  Shows: BSL/SSL levels, MSS (only after a liquidity grab), OTE 0.618–0.786,
-//         OB, FVG, IFVG, Breaker boxes, Kill Zones,
-//         and entry triangles when price closes inside OTE during a kill zone.
+//         OB, FVG, IFVG, Breaker boxes, Kill Zones, a fixed range volume profile
+//         (POC / VAH / VAL), entry triangles on OTE pullbacks, and alert() notifications.
 // ============================================================
 
 // ─────────────────────────────────────────────
@@ -101,8 +101,38 @@ entry_require_kz = input.bool(false, "Require kill zone for entry", group=grp_si
      tooltip="On: only London/NY. Off (default): OTE pullback can signal any session — avoids missing good entries outside KZ.")
 ote_slack_ticks = input.int(2, "OTE band slack (ticks)", group=grp_sig, minval=0, maxval=50,
      tooltip="Widens the OTE band slightly for overlap tests (price vs mintick).")
+entry_require_vp = input.bool(false, "Require volume profile confluence", group=grp_sig,
+     tooltip="On: the signal bar must touch the POC, VAH or VAL (± slack) of the volume profile range. Levels apply once the range has ended.")
 sig_bull    = input.color(#00E676, "Long Signal Color",      group=grp_sig)
 sig_bear    = input.color(#FF1744, "Short Signal Color",     group=grp_sig)
+
+// ─────────────────────────────────────────────
+// GROUP: VOLUME PROFILE (fixed range)
+// ─────────────────────────────────────────────
+grp_vp      = "📊 Volume Profile"
+show_vp     = input.bool(true, "Show Volume Profile",        group=grp_vp)
+vp_start    = input.time(timestamp("2026-01-01 00:00"), "Range Start", group=grp_vp, confirm=true,
+     tooltip="Click the first bar of the range on the chart. Edit later by dragging the marker or via settings.")
+vp_end      = input.time(timestamp("2026-01-02 00:00"), "Range End",   group=grp_vp, confirm=true)
+vp_rows     = input.int(80,  "Rows",                         group=grp_vp, minval=10, maxval=300)
+vp_va_pct   = input.int(70,  "Value Area %",                 group=grp_vp, minval=10, maxval=95)
+vp_width    = input.int(40,  "Histogram Width (% of range)", group=grp_vp, minval=5,  maxval=100)
+vp_up_col   = input.color(color.new(#26C6DA, 35), "Up Volume",        group=grp_vp)
+vp_dn_col   = input.color(color.new(#EC407A, 35), "Down Volume",      group=grp_vp)
+vp_poc_col  = input.color(color.new(#FFFFFF, 0),  "POC",              group=grp_vp)
+vp_va_col   = input.color(color.new(#B388FF, 0),  "VAH / VAL",        group=grp_vp)
+vp_bg_col   = input.color(color.new(#2962FF, 93), "Range Background", group=grp_vp)
+
+// ─────────────────────────────────────────────
+// GROUP: NOTIFICATIONS
+// One TradingView alert ("Any alert() function call") delivers every event enabled here.
+// ─────────────────────────────────────────────
+grp_alr     = "🔔 Notifications"
+alr_signal  = input.bool(true,  "LONG / SHORT entries",            group=grp_alr)
+alr_mss     = input.bool(true,  "Valid MSS (OTE armed)",           group=grp_alr)
+alr_sweep   = input.bool(false, "Liquidity sweeps (BSL / SSL)",    group=grp_alr)
+alr_fvg     = input.bool(false, "New FVGs",                        group=grp_alr)
+alr_vp      = input.bool(false, "Price touches POC / VAH / VAL",   group=grp_alr)
 
 // ============================================================
 // HELPERS
@@ -506,7 +536,192 @@ if in_ny and not in_ny[1]
          color=color.new(#4A148C, 55), textcolor=color.white)
 
 // ============================================================
-// SECTION 9 — ENTRY SIGNAL
+// SECTION 9 — FIXED RANGE VOLUME PROFILE
+// Each closed bar's volume is spread across the rows its high–low covers, split by
+// candle direction. POC = busiest row; value area grows from POC toward the heavier
+// neighbour until it holds Value Area % of the range's volume.
+// ============================================================
+vp_t0 = math.min(vp_start, vp_end)
+vp_t1 = math.max(vp_start, vp_end)
+
+var array<float> vp_bar_hi  = array.new<float>()
+var array<float> vp_bar_lo  = array.new<float>()
+var array<float> vp_bar_vol = array.new<float>()
+var array<bool>  vp_bar_up  = array.new<bool>()
+var array<float> vp_up_rows = array.new<float>()
+var array<float> vp_dn_rows = array.new<float>()
+var int vp_first_bi = na
+var int vp_last_bi  = na
+
+if show_vp and time >= vp_t0 and time <= vp_t1 and barstate.isconfirmed
+    array.push(vp_bar_hi,  high)
+    array.push(vp_bar_lo,  low)
+    array.push(vp_bar_vol, nz(volume))
+    array.push(vp_bar_up,  close >= open)
+    vp_first_bi := na(vp_first_bi) ? bar_index : vp_first_bi
+    vp_last_bi  := bar_index
+
+vp_add(bool is_up, int row, float v) =>
+    if is_up
+        array.set(vp_up_rows, row, array.get(vp_up_rows, row) + v)
+    else
+        array.set(vp_dn_rows, row, array.get(vp_dn_rows, row) + v)
+
+// Fills vp_up_rows / vp_dn_rows; returns [poc, vah, val, range_hi, range_lo, row_height, max_row_volume]
+vp_build() =>
+    array.clear(vp_up_rows)
+    array.clear(vp_dn_rows)
+    for i = 0 to vp_rows - 1
+        array.push(vp_up_rows, 0.0)
+        array.push(vp_dn_rows, 0.0)
+    float rng_hi = array.max(vp_bar_hi)
+    float rng_lo = array.min(vp_bar_lo)
+    float step   = (rng_hi - rng_lo) / vp_rows
+    float poc = na
+    float vah = na
+    float val = na
+    float max_row = 0.0
+    if step > 0
+        for i = 0 to array.size(vp_bar_vol) - 1
+            h  = array.get(vp_bar_hi, i)
+            l  = array.get(vp_bar_lo, i)
+            v  = array.get(vp_bar_vol, i)
+            up = array.get(vp_bar_up, i)
+            r_lo = math.min(int((l - rng_lo) / step), vp_rows - 1)
+            r_hi = math.min(int((h - rng_lo) / step), vp_rows - 1)
+            if h == l
+                vp_add(up, r_lo, v)
+            else
+                for r = r_lo to r_hi
+                    row_bot = rng_lo + r * step
+                    overlap = math.min(h, row_bot + step) - math.max(l, row_bot)
+                    if overlap > 0
+                        vp_add(up, r, v * overlap / (h - l))
+        totals = array.new<float>(vp_rows, 0.0)
+        for r = 0 to vp_rows - 1
+            array.set(totals, r, array.get(vp_up_rows, r) + array.get(vp_dn_rows, r))
+        total = array.sum(totals)
+        max_row := array.max(totals)
+        if total > 0
+            poc_r = array.indexof(totals, max_row)
+            lo_r  = poc_r
+            hi_r  = poc_r
+            va_v  = max_row
+            target = total * vp_va_pct / 100
+            while va_v < target and (lo_r > 0 or hi_r < vp_rows - 1)
+                above = hi_r < vp_rows - 1 ? array.get(totals, hi_r + 1) : -1.0
+                below = lo_r > 0 ? array.get(totals, lo_r - 1) : -1.0
+                if above >= below
+                    hi_r += 1
+                    va_v += above
+                else
+                    lo_r -= 1
+                    va_v += below
+            poc := rng_lo + (poc_r + 0.5) * step
+            vah := rng_lo + (hi_r + 1) * step
+            val := rng_lo + lo_r * step
+    [poc, vah, val, rng_hi, rng_lo, step, max_row]
+
+// Levels used by the entry filter and alerts: fixed once the range has ended.
+var float vp_poc = na
+var float vp_vah = na
+var float vp_val = na
+var float vp_hi  = na
+var float vp_lo  = na
+var float vp_step = na
+var float vp_max_row = na
+var bool  vp_done = false
+
+vp_has_data = array.size(vp_bar_vol) > 0
+if show_vp and not vp_done and vp_has_data and time > vp_t1
+    [p, h, l, rh, rl, st, mx] = vp_build()
+    vp_poc := p
+    vp_vah := h
+    vp_val := l
+    vp_hi  := rh
+    vp_lo  := rl
+    vp_step := st
+    vp_max_row := mx
+    vp_done := true
+
+vp_ready = vp_done and not na(vp_poc)
+
+var polyline vp_poly_dn = na
+var polyline vp_poly_up = na
+var box   vp_bg     = na
+var line  vp_poc_ln = na
+var line  vp_vah_ln = na
+var line  vp_val_ln = na
+var label vp_poc_lb = na
+var label vp_vah_lb = na
+var label vp_val_lb = na
+
+// Redrawn on the last bar so newer OB/FVG boxes never push the profile out of the drawing limit.
+if show_vp and vp_has_data and barstate.islast
+    float d_poc = vp_poc
+    float d_vah = vp_vah
+    float d_val = vp_val
+    float d_hi  = vp_hi
+    float d_lo  = vp_lo
+    float d_step = vp_step
+    float d_max = vp_max_row
+    if not vp_done
+        [p, h, l, rh, rl, st, mx] = vp_build()
+        d_poc := p
+        d_vah := h
+        d_val := l
+        d_hi  := rh
+        d_lo  := rl
+        d_step := st
+        d_max := mx
+
+    polyline.delete(vp_poly_dn)
+    polyline.delete(vp_poly_up)
+    box.delete(vp_bg)
+    line.delete(vp_poc_ln)
+    line.delete(vp_vah_ln)
+    line.delete(vp_val_ln)
+    label.delete(vp_poc_lb)
+    label.delete(vp_vah_lb)
+    label.delete(vp_val_lb)
+
+    if not na(d_poc) and d_max > 0
+        x0 = vp_first_bi
+        x1 = math.max(vp_last_bi, vp_first_bi + 1)
+        width_bars = math.max(int((x1 - x0) * vp_width / 100), 1)
+
+        pts_total = array.new<chart.point>()
+        pts_up    = array.new<chart.point>()
+        array.push(pts_total, chart.point.from_index(x0, d_lo))
+        array.push(pts_up,    chart.point.from_index(x0, d_lo))
+        for r = 0 to vp_rows - 1
+            up_v  = array.get(vp_up_rows, r)
+            tot_v = up_v + array.get(vp_dn_rows, r)
+            row_bot = d_lo + r * d_step
+            x_tot = x0 + int(math.round(tot_v / d_max * width_bars))
+            x_up  = x0 + int(math.round(up_v  / d_max * width_bars))
+            array.push(pts_total, chart.point.from_index(x_tot, row_bot))
+            array.push(pts_total, chart.point.from_index(x_tot, row_bot + d_step))
+            array.push(pts_up,    chart.point.from_index(x_up,  row_bot))
+            array.push(pts_up,    chart.point.from_index(x_up,  row_bot + d_step))
+        array.push(pts_total, chart.point.from_index(x0, d_hi))
+        array.push(pts_up,    chart.point.from_index(x0, d_hi))
+
+        vp_bg := box.new(x0, d_hi, x1, d_lo, bgcolor=vp_bg_col, border_color=color.new(vp_bg_col, 100))
+        vp_poly_dn := polyline.new(pts_total, closed=true, line_color=color.new(vp_dn_col, 100), fill_color=vp_dn_col)
+        vp_poly_up := polyline.new(pts_up,    closed=true, line_color=color.new(vp_up_col, 100), fill_color=vp_up_col)
+        vp_poc_ln := line.new(x0, d_poc, x1, d_poc, color=vp_poc_col, width=2)
+        vp_vah_ln := line.new(x0, d_vah, x1, d_vah, color=vp_va_col, style=line.style_dashed)
+        vp_val_ln := line.new(x0, d_val, x1, d_val, color=vp_va_col, style=line.style_dashed)
+        vp_poc_lb := label.new(x1, d_poc, "POC", style=label.style_label_left, size=size.tiny,
+             color=color.new(vp_poc_col, 80), textcolor=vp_poc_col)
+        vp_vah_lb := label.new(x1, d_vah, "VAH", style=label.style_label_left, size=size.tiny,
+             color=color.new(vp_va_col, 80), textcolor=vp_va_col)
+        vp_val_lb := label.new(x1, d_val, "VAL", style=label.style_label_left, size=size.tiny,
+             color=color.new(vp_va_col, 80), textcolor=vp_va_col)
+
+// ============================================================
+// SECTION 10 — ENTRY SIGNAL
 // Entry = bar overlaps OTE 0.618–0.786 band + confirming candle. Optional KZ filter.
 // Overlap (not "close must stay inside") catches wick entries that close slightly past 0.786.
 // ============================================================
@@ -519,8 +734,16 @@ in_ote_bull = not na(ote_top_active) and ote_is_bull and low <= ote_top_active +
 
 in_ote_bear = not na(ote_top_active) and not ote_is_bull and high >= ote_bot_active - ote_slack and low <= ote_top_active + ote_slack
 
-long_signal  = show_sig and in_ote_bull and isBull and kz_ok_for_entry
-short_signal = show_sig and in_ote_bear and isBear and kz_ok_for_entry
+touches(float level) => not na(level) and low - ote_slack <= level and high + ote_slack >= level
+
+vp_hit_poc = vp_ready and touches(vp_poc)
+vp_hit_vah = vp_ready and touches(vp_vah)
+vp_hit_val = vp_ready and touches(vp_val)
+vp_hit     = vp_hit_poc or vp_hit_vah or vp_hit_val
+vp_ok_for_entry = not entry_require_vp or vp_hit
+
+long_signal  = show_sig and in_ote_bull and isBull and kz_ok_for_entry and vp_ok_for_entry
+short_signal = show_sig and in_ote_bear and isBear and kz_ok_for_entry and vp_ok_for_entry
 
 // Triangle plotshape — clean, no text clutter
 plotshape(long_signal,  "LONG",  shape.triangleup,   location.belowbar,
@@ -542,8 +765,43 @@ if short_signal
          color=color.new(sig_bear, 15), textcolor=color.white, size=size.small)
 
 // ============================================================
-// SECTION 10 — ALERTS
+// SECTION 11 — ALERTS
+// alert() events carry symbol, timeframe, price and levels; fire once per closed bar
+// so a signal that disappears intrabar never notifies. alertcondition() entries are
+// kept for alerts created against earlier versions.
 // ============================================================
+fmt(float p) => str.tostring(p, format.mintick)
+
+alr_head = syminfo.ticker + " " + timeframe.period + " @ " + fmt(close)
+alr_ote  = " | OTE " + fmt(ote_bot_active) + "–" + fmt(ote_top_active)
+alr_vp_note = vp_ready ? " | POC " + fmt(vp_poc) + " VAH " + fmt(vp_vah) + " VAL " + fmt(vp_val) : ""
+
+if alr_signal and long_signal
+    alert("🟢 P404 LONG — " + alr_head + alr_ote + alr_vp_note, alert.freq_once_per_bar_close)
+if alr_signal and short_signal
+    alert("🔴 P404 SHORT — " + alr_head + alr_ote + alr_vp_note, alert.freq_once_per_bar_close)
+
+ote_armed_bull = bull_mss_valid and not ote_bull_pending[1] and not na(sslPrice)
+ote_armed_bear = bear_mss_valid and not ote_bear_pending[1] and not na(bslPrice)
+if alr_mss and ote_armed_bull
+    alert("▲ P404 Bullish MSS — " + alr_head + " | SSL grabbed, OTE armed" + alr_ote, alert.freq_once_per_bar_close)
+if alr_mss and ote_armed_bear
+    alert("▼ P404 Bearish MSS — " + alr_head + " | BSL grabbed, OTE armed" + alr_ote, alert.freq_once_per_bar_close)
+
+if alr_sweep and ssl_swept
+    alert("💧 P404 SSL swept — " + alr_head + " | level " + fmt(sslPrice), alert.freq_once_per_bar_close)
+if alr_sweep and bsl_swept
+    alert("💧 P404 BSL swept — " + alr_head + " | level " + fmt(bslPrice), alert.freq_once_per_bar_close)
+
+if alr_fvg and bull_fvg_raw
+    alert("⚡ P404 Bullish FVG — " + alr_head + " | " + fmt(high[2]) + "–" + fmt(low), alert.freq_once_per_bar_close)
+if alr_fvg and bear_fvg_raw
+    alert("⚡ P404 Bearish FVG — " + alr_head + " | " + fmt(high) + "–" + fmt(low[2]), alert.freq_once_per_bar_close)
+
+if alr_vp and vp_hit and not vp_hit[1]
+    vp_lvl = vp_hit_poc ? "POC " + fmt(vp_poc) : vp_hit_vah ? "VAH " + fmt(vp_vah) : "VAL " + fmt(vp_val)
+    alert("📊 P404 touched " + vp_lvl + " — " + alr_head, alert.freq_once_per_bar_close)
+
 alertcondition(bull_mss_valid, "P404: Bullish MSS (after SSL grab)", "Valid bull MSS — SSL grabbed first")
 alertcondition(bear_mss_valid, "P404: Bearish MSS (after BSL grab)", "Valid bear MSS — BSL grabbed first")
 alertcondition(long_signal,  "P404: LONG  🟢",      "LONG — OTE overlap + bull close (optional KZ)")

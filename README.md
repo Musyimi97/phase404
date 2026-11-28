@@ -214,6 +214,25 @@ Enable/disable each component from the settings panel:
    - `P404: Bullish FVG` — bullish imbalance formed
    - `P404: Bearish FVG` — bearish imbalance formed
 
+### Notifications (v2)
+
+`PHASE404_Indicator_v2.pine` sends rich notifications through a single alert:
+
+1. Add the indicator, then click **Create Alert** (⏰) on the chart
+2. **Condition:** `P404` → **Any alert() function call**
+3. **Notifications** tab: tick *Notify in app* (push to the TradingView phone app), *Send email*, or *Webhook URL* (paid plans; use it to forward to Telegram/Discord)
+4. Choose which events notify in the indicator's `🔔 Notifications` settings: LONG/SHORT entries and valid MSS are on by default; liquidity sweeps, new FVGs and POC/VAH/VAL touches are opt-in
+
+Messages fire once per closed bar and include symbol, timeframe, price, the OTE band and volume profile levels, e.g.
+`🟢 P404 LONG — XAUUSD 15 @ 3652.32 | OTE 3648.10–3650.45 | POC 3655.00 VAH 3661.20 VAL 3644.80`
+
+### Fixed Range Volume Profile (v2)
+
+When you add the indicator, TradingView asks you to click the **start** and **end** of the range on the chart (drag the markers later to move it). The `📊 Volume Profile` group draws the up/down volume histogram, **POC** (busiest price), and **VAH/VAL** (value area, 70% by default).
+
+- Turn on `🚦 Entry Signal → Require volume profile confluence` to only take OTE entries whose bar touches POC, VAH or VAL. Levels lock in once the range has ended.
+- On XAU and FX, most feeds report tick volume, so the profile shape is reliable but the volume numbers are not exchange volume.
+
 ---
 
 ## MT5 Expert Advisor (EA)
